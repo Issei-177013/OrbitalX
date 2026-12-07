@@ -1,0 +1,92 @@
+name: Build Core Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach binaries to (defaults to v<VERSION>)"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout OrbitalX
+        uses: actions/checkout@v4
+
+      - name: Determine target tag
+        id: tag
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v$(tr -d '\n\r ' < VERSION)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout psiphon-tunnel-core
+        uses: actions/checkout@v4
+        with:
+          repository: Psiphon-Labs/psiphon-tunnel-core
+          path: psiphon-tunnel-core
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: psiphon-tunnel-core/go.mod
+
+      - name: Fetch Xray-core binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p xray
+          declare -A xray_assets=(
+            [amd64]="Xray-linux-64.zip"
+            [arm64]="Xray-linux-arm64-v8a.zip"
+          )
+          for arch in "${!xray_assets[@]}"; do
+            gh release download --repo XTLS/Xray-core --pattern "${xray_assets[$arch]}" --dir "xray/$arch"
+            unzip -o -q "xray/$arch/${xray_assets[$arch]}" xray -d "xray/$arch"
+            chmod 0755 "xray/$arch/xray"
+          done
+
+      - name: Build and package core bundles
+        run: |
+          set -euo pipefail
+          CORE_VERSION=$(git -C psiphon-tunnel-core rev-parse --short HEAD)
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            workdir=$(mktemp -d)
+            (
+              cd psiphon-tunnel-core/ConsoleClient
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-s -w" -o "$workdir/ConsoleClient" .
+            )
+            cp "xray/$arch/xray" "$workdir/xray"
+            echo "$CORE_VERSION" > "$workdir/core-version.txt"
+            tar -czf "dist/orbitalx-core-linux-${arch}.tar.gz" -C "$workdir" ConsoleClient xray core-version.txt
+            rm -rf "$workdir"
+          done
+
+      - name: Upload core bundles to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "OrbitalX $TAG" --notes "OrbitalX release $TAG with prebuilt Psiphon ConsoleClient and Xray-core binaries."
+          fi
+          gh release upload "$TAG" dist/*.tar.gz --clobber
