@@ -2,6 +2,19 @@
 
 All notable changes to OrbitalX will be documented in this file.
 
+## [3.0.0-beta.1] - 2026-12-08
+
+### Added
+- Multi-server control plane in Go (`orbitalx-ctl`) with central **Hub**, **REST API**, **TLS-pinned gRPC Node Agent**, and **Telegram Bot**.
+- Live node system metrics (`SystemStats`: CPU %, RAM, Load, Uptime) and remote tunnel log viewing (`logs` action, `/logs` REST endpoint, and Telegram bot button).
+- Structured gRPC stream authentication & logging interceptor (`StreamAuthLoggingInterceptor`).
+- Full **Docker** support (`Dockerfile`, `docker-entrypoint.sh`, `docker-compose.yml`, `.env.example`, and GHCR workflow) with `network_mode: host` so proxies bind `127.0.0.1:<port>` directly for host panels.
+- Process-mode (`systemd`-free) service runtime (`ORBITALX_RUNTIME=process`) and `ORBITALX_NO_FIREWALL=1` / `ORBITALX_BIND_ADDR` configuration.
+- Beta / Main update channel support (`orbitalx update --beta` / `--main`).
+
+### Changed
+- Modularized monolithic `orbitalx.sh` into 11 focused modules under `lib/*.sh`.
+
 ## [2.3.0] - 2026-12-07
 
 ### Added

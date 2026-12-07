@@ -43,6 +43,14 @@ OrbitalX is a **bash-based** CLI & TUI tool that runs multiple **Tor** exit node
 curl -sL https://raw.githubusercontent.com/Issei-177013/OrbitalX/main/orbitalx.sh | sudo bash -s install
 ```
 
+Or install/upgrade to the **Beta channel** (`v3.0.0-beta.x` with Hub, gRPC Nodes, Telegram Bot & Docker):
+
+```bash
+curl -sL https://raw.githubusercontent.com/Issei-177013/OrbitalX/beta/orbitalx.sh | sudo bash -s install
+```
+
+Once installed, switch channels anytime with `sudo orbitalx update --beta` or `sudo orbitalx update --main`.
+
 Or run the interactive TUI menu first:
 
 ```bash
@@ -57,6 +65,28 @@ cd OrbitalX
 chmod +x orbitalx.sh
 sudo ./orbitalx.sh install
 ```
+
+---
+
+## 🐳 Docker Deployment (Zero Host Changes)
+
+Run OrbitalX in Docker without installing `tor`, `ConsoleClient`, users, or `systemd` services on the host. With `network_mode: host` (Linux), every Tor and Psiphon proxy binds strictly to `127.0.0.1:<port>` inside the host's loopback interface, making it immediately reachable from any panel or Xray instance on the host while staying blocked from the external internet.
+
+1. Copy `.env.example` to `.env` and configure `ORBITALX_ROLE` (`standalone`, `hub`, or `node`):
+   ```bash
+   cp .env.example .env
+   docker compose up -d
+   ```
+2. Manage instances via CLI or interactive TUI inside the container:
+   ```bash
+   docker exec -it orbitalx orbitalx create-psiphon DE US
+   docker exec -it orbitalx orbitalx list
+   docker exec -it orbitalx orbitalx test all
+   docker exec -it orbitalx orbitalx          # Interactive TUI
+   ```
+3. **Hub + Node in Docker**:
+   - On the Main server: set `ORBITALX_ROLE=hub` (plus `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ADMIN_IDS` in `.env`), start with `docker compose up -d`, then run `docker exec orbitalx orbitalx node add germany-1`.
+   - On each Remote node: set `ORBITALX_ROLE=node`, `HUB_ADDR`, `HUB_PIN`, and `NODE_TOKEN` in `.env`, then run `docker compose up -d`.
 
 ---
 
@@ -114,6 +144,44 @@ orbitalx xray-snippet
 
 ---
 
+## 🌐 Multi-Server Hub, gRPC Nodes, REST API & Telegram Bot
+
+Manage one or many OrbitalX servers from a single **Main Hub** (`orbitalx-ctl`) with a central **REST API** and **Telegram Bot**:
+
+- **Main Server (Hub)**:
+  1. Initialize the Hub (TLS-pinned gRPC listener on `:24443` + REST API on `127.0.0.1:24480`):
+     ```bash
+     sudo orbitalx hub-init
+     ```
+  2. Enable the Telegram Bot (admin numeric IDs only):
+     ```bash
+     sudo orbitalx bot-setup <BOT_TOKEN> <ADMIN_ID1,ADMIN_ID2>
+     ```
+  3. Register a remote server to get a one-line install command:
+     ```bash
+     sudo orbitalx node add germany-1
+     ```
+- **Remote Servers (Nodes)**:
+  - No inbound ports required on remote nodes — paste the command printed by `orbitalx node add` on each server, and `orbitalx-node.service` connects outbound to your Main Hub over TLS-pinned gRPC with per-node Bearer auth:
+    ```bash
+    curl -sL https://raw.githubusercontent.com/Issei-177013/OrbitalX/main/orbitalx.sh | sudo bash -s node-install --hub <HUB_HOST:PORT> --pin <SHA256> --token <TOKEN>
+    ```
+
+### Hub & Node Commands
+
+| Command | Description |
+|---|---|
+| `hub-init [--host IP]` | Start Hub gRPC server, generate self-signed TLS cert & API token |
+| `hub-status` | Show Hub health, public gRPC address, and TLS SHA-256 pin |
+| `bot-setup <TOKEN> <IDS>` | Configure and start the multi-server Telegram bot |
+| `node add <NAME>` | Register a remote node and print its one-line install command |
+| `node list [--json]` | List `local` + all registered nodes with online/offline status |
+| `node remove <NAME>` | Revoke node token and disconnect live session |
+| `node-install --hub ... --pin ... --token ...` | Install OrbitalX + node agent and connect to Main Hub |
+| `node-uninstall` | Remove remote node agent service |
+
+---
+
 ## 📱 v2rayNG / Xray Compatibility Guide
 
 Psiphon's local SOCKS5 proxy (`ConsoleClient`) and Tor's SOCKS5 proxy **only support TCP (`CONNECT`)** — they do **not** support SOCKS5 `UDP ASSOCIATE`.
@@ -146,6 +214,7 @@ To make **both v2rayNG and Karing** work reliably:
 | `/etc/psiphon-instances/<ID>/` | Per-instance Psiphon config & data |
 | `/var/lib/orbitalx/<ID>/` | Per-instance Tor data directory |
 | `/var/log/orbitalx/` | Manager and per-instance logs |
+| `/usr/local/lib/orbitalx/` | Modular bash libraries (`lib/*.sh`) |
 | `/etc/systemd/system/orbitalx-*.service` | Hardened systemd units (`User=orbitalx` for tunnels/upstream) |
 
 ---
