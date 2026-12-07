@@ -58,6 +58,20 @@ chmod +x orbitalx.sh
 sudo ./orbitalx.sh install
 ```
 
+### 🧪 Beta Channel (`v3.0.0-beta`)
+
+Want to try the upcoming release featuring **Multi-Server Hub + TLS-pinned gRPC Nodes**, **REST API**, **Telegram Bot**, **Docker deployment**, and modular `lib/` scripts?
+
+- **Upgrade an existing `v2.3.0` server to Beta** (preserves all existing Tor/Psiphon instances and ports):
+  ```bash
+  curl -sL https://raw.githubusercontent.com/Issei-177013/OrbitalX/beta/orbitalx.sh | sudo bash -s update --beta
+  ```
+- **Fresh install on Beta**:
+  ```bash
+  curl -sL https://raw.githubusercontent.com/Issei-177013/OrbitalX/beta/orbitalx.sh | sudo bash -s install
+  ```
+- Once on Beta, you can switch back to `main` anytime via `sudo orbitalx update --main` (or in TUI: `Administration` → `Update OrbitalX / Switch Channel`). See the [`beta` branch README](https://github.com/Issei-177013/OrbitalX/tree/beta) for full Beta & Docker documentation.
+
 ---
 
 ## 🖥️ Usage
