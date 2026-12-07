@@ -2,6 +2,11 @@
 
 All notable changes to OrbitalX will be documented in this file.
 
+## [3.0.0-beta.2] - 2026-12-08
+
+### Fixed
+- Fixed GitHub Actions expression syntax in `.github/workflows/docker.yml`.
+
 ## [3.0.0-beta.1] - 2026-12-08
 
 ### Added
