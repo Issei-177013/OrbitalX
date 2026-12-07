@@ -493,10 +493,10 @@ show_xray_snippet_tui() {
 admin_menu() {
     while true; do
         local choice
-        choice=$(dialog --clear --title "Administration" \
-            --menu "OrbitalX Admin" 17 60 8 \
+        choice=$(dialog --clear --title "Administration (Channel: ${ORBITALX_BRANCH})" \
+            --menu "OrbitalX Admin" 17 64 8 \
             1 "Install (full setup)" \
-            2 "Update OrbitalX from GitHub" \
+            2 "Update OrbitalX / Switch Channel" \
             3 "Update Psiphon & Xray Core" \
             4 "Set Custom Psiphon Config JSON" \
             5 "Create Backup (.tar.gz)" \
@@ -550,13 +550,40 @@ install_tui() {
 }
 
 update_tui() {
-    dialog --infobox "Checking for updates..." 5 40
-    if update_core; then
+    local ch_choice
+    ch_choice=$(dialog --clear --title "Update OrbitalX (Current: ${ORBITALX_BRANCH})" \
+        --menu "Select update channel" 14 60 4 \
+        1 "Update from current channel (${ORBITALX_BRANCH})" \
+        2 "Switch & Update to Beta (beta)" \
+        3 "Switch & Update to Stable (main)" \
+        4 "Back" \
+        2>&1 >/dev/tty) || return
+
+    local flag=""
+    case $ch_choice in
+        1) flag="" ;;
+        2) flag="--beta" ;;
+        3) flag="--main" ;;
+        4) return ;;
+    esac
+
+    dialog --infobox "Checking & updating OrbitalX..." 5 45
+    local log_tmp="/tmp/orbitalx_update_tui_$$.log"
+    if update_core ${flag} >"$log_tmp" 2>&1; then
+        rm -f "$log_tmp"
         local new_version
         new_version=$(get_version)
-        dialog --msgbox "Update completed!\n\nVersion: ${new_version}\nRestarting OrbitalX..." 9 50
-        exec /usr/local/bin/orbitalx
+        dialog --msgbox "Update completed!\n\nChannel: ${ORBITALX_BRANCH}\nVersion: ${new_version}\nRestarting OrbitalX..." 10 52
+        if [ -x /usr/local/bin/orbitalx ]; then
+            exec /usr/local/bin/orbitalx
+        else
+            exec "$0"
+        fi
     else
+        if [ -s "$log_tmp" ] && [ -z "$LAST_ERROR" ]; then
+            LAST_ERROR=$(tail -n 10 "$log_tmp")
+        fi
+        rm -f "$log_tmp"
         show_error_tui
     fi
 }

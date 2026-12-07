@@ -180,7 +180,7 @@ update_core() {
     if [ -d "${script_dir}/.git" ]; then
         print_info "Git repository detected. Pulling latest changes (${ORBITALX_BRANCH})..."
         cd "$script_dir"
-        if ! git fetch origin "$ORBITALX_BRANCH" || ! git checkout "$ORBITALX_BRANCH" || ! git pull origin "$ORBITALX_BRANCH"; then
+        if ! git fetch origin "$ORBITALX_BRANCH" || ! { git checkout "$ORBITALX_BRANCH" 2>/dev/null || git checkout -b "$ORBITALX_BRANCH" "origin/${ORBITALX_BRANCH}"; } || ! git pull origin "$ORBITALX_BRANCH"; then
             set_error "Git pull failed."
             return 1
         fi
@@ -188,11 +188,23 @@ update_core() {
             cp "$script_path" "$installed_path"
             chmod 0755 "$installed_path"
             [ -f "${script_dir}/VERSION" ] && cp "${script_dir}/VERSION" "$(dirname "$installed_path")/VERSION"
-            install_lib_files "${script_dir}/lib" 1 || return 1
-            "$installed_path" post-update
+            if [ -d "${script_dir}/lib" ]; then
+                install_lib_files "${script_dir}/lib" 1 || return 1
+            else
+                rm -rf /usr/local/lib/orbitalx
+            fi
+            if grep -q "post-update" "$installed_path" 2>/dev/null; then
+                "$installed_path" post-update
+            else
+                post_update_core
+            fi
             return $?
         fi
-        "$script_path" post-update
+        if grep -q "post-update" "$script_path" 2>/dev/null; then
+            "$script_path" post-update
+        else
+            post_update_core
+        fi
         return $?
     else
         local tmp_script="/tmp/orbitalx_update.sh"
@@ -213,8 +225,16 @@ update_core() {
             mv "$tmp_version" "$(dirname "$target_bin")/VERSION"
         fi
         rm -f "$tmp_version"
-        install_lib_files "" 1 || return 1
-        "$target_bin" post-update
+        if grep -q "load_orbitalx_modules" "$target_bin" 2>/dev/null; then
+            install_lib_files "" 1 || return 1
+        else
+            rm -rf /usr/local/lib/orbitalx
+        fi
+        if grep -q "post-update" "$target_bin" 2>/dev/null; then
+            "$target_bin" post-update
+        else
+            post_update_core
+        fi
         return $?
     fi
 }

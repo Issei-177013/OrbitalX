@@ -525,15 +525,31 @@ func (b *tgBot) handleCallback(ctx context.Context, chatID, msgID int64, data st
 	case "confirm_upd":
 		if len(parts) >= 2 {
 			node := parts[1]
-			kb := [][]tgButton{{{Text: "⚠️ Confirm Update on " + node, CallbackData: "doupd:" + node}, {Text: "Cancel", CallbackData: "node:" + node}}}
-			b.editMsg(ctx, chatID, msgID, fmt.Sprintf("Update OrbitalX on <b>%s</b>?", html.EscapeString(node)), kb)
+			kb := [][]tgButton{
+				{{Text: "🔄 Update (Current Channel)", CallbackData: "doupd:" + node + ":current"}},
+				{{Text: "🧪 Switch to Beta", CallbackData: "doupd:" + node + ":beta"}, {Text: "🛡 Switch to Stable", CallbackData: "doupd:" + node + ":main"}},
+				{{Text: "Cancel", CallbackData: "node:" + node}},
+			}
+			b.editMsg(ctx, chatID, msgID, fmt.Sprintf("Update OrbitalX on <b>%s</b>:", html.EscapeString(node)), kb)
 		}
 	case "doupd":
 		if len(parts) >= 2 {
 			node := parts[1]
-			b.editMsg(ctx, chatID, msgID, "⏳ Updating "+html.EscapeString(node)+"...", nil)
+			var args []string
+			chLabel := "current"
+			if len(parts) >= 3 {
+				switch parts[2] {
+				case "beta":
+					args = []string{"--beta"}
+					chLabel = "beta"
+				case "main":
+					args = []string{"--main"}
+					chLabel = "main"
+				}
+			}
+			b.editMsg(ctx, chatID, msgID, fmt.Sprintf("⏳ Updating <b>%s</b> (%s)...", html.EscapeString(node), html.EscapeString(chLabel)), nil)
 			go func() {
-				resp, err := b.mgr.Execute(ctx, node, &proto.CommandRequest{Action: "update", TimeoutSec: 180})
+				resp, err := b.mgr.Execute(ctx, node, &proto.CommandRequest{Action: "update", Args: args, TimeoutSec: 180})
 				if err != nil {
 					b.sendMsg(ctx, chatID, html.EscapeString(err.Error()), nil)
 					return

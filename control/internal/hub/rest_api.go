@@ -209,7 +209,18 @@ func (a *apiServer) handleNodeSub(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(parts) == 2 && parts[1] == "update" && r.Method == http.MethodPost {
-		a.forwardExecText(w, r, nodeName, &proto.CommandRequest{Action: "update", TimeoutSec: 180})
+		var body struct {
+			Channel string `json:"channel"`
+		}
+		_ = decodeJSON(r, &body)
+		var args []string
+		switch strings.ToLower(strings.TrimSpace(body.Channel)) {
+		case "beta":
+			args = []string{"--beta"}
+		case "main", "stable":
+			args = []string{"--main"}
+		}
+		a.forwardExecText(w, r, nodeName, &proto.CommandRequest{Action: "update", Args: args, TimeoutSec: 180})
 		return
 	}
 

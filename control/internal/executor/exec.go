@@ -93,8 +93,16 @@ func ValidateRequest(req *proto.CommandRequest) ([]string, error) {
 			return []string{"test-upstream", req.Args[0], req.Args[1]}, nil
 		}
 		return nil, fmt.Errorf("invalid test-upstream args")
-	case "xray-snippet", "show-psiphon-config", "update", "update-core":
+	case "xray-snippet", "show-psiphon-config", "update-core":
 		return []string{req.Action}, nil
+	case "update":
+		if len(req.Args) > 0 && req.Args[0] != "" {
+			if req.Args[0] != "--beta" && req.Args[0] != "--main" {
+				return nil, fmt.Errorf("invalid update flag %q", req.Args[0])
+			}
+			return []string{"update", req.Args[0]}, nil
+		}
+		return []string{"update"}, nil
 	case "set-psiphon-config":
 		if len(req.Args) == 1 && req.Args[0] == "clear" {
 			return []string{"set-psiphon-config", "clear"}, nil

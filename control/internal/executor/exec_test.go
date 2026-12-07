@@ -21,6 +21,9 @@ func TestValidateRequest(t *testing.T) {
 		{Action: "set-psiphon-config", StdinData: `{"SponsorId":"abc"}`},
 		{Action: "backup"},
 		{Action: "xray-snippet"},
+		{Action: "update"},
+		{Action: "update", Args: []string{"--beta"}},
+		{Action: "update", Args: []string{"--main"}},
 		{Action: "logs", Args: []string{"PSIPHON-DE-1"}},
 		{Action: "logs", Args: []string{"TOR-US-1", "25"}},
 	}
@@ -43,6 +46,7 @@ func TestValidateRequest(t *testing.T) {
 		{Action: "set-psiphon-config", StdinData: "not-json"},
 		{Action: "logs", Args: []string{"../etc/passwd"}},
 		{Action: "logs", Args: []string{"PSIPHON-DE-1", "9999"}},
+		{Action: "update", Args: []string{"--evil"}},
 	}
 	for _, r := range invalid {
 		if _, err := ValidateRequest(r); err == nil {

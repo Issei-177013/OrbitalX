@@ -2,6 +2,14 @@
 
 All notable changes to OrbitalX will be documented in this file.
 
+## [3.0.0-beta.3] - 2026-12-08
+
+### Added
+- Update channel selection (`Current`, `Beta`, `Stable`) inside TUI (`update_tui`), Telegram bot (`Update Core` menu), REST API (`POST /api/v1/nodes/{name}/update` with `channel`), and `orbitalx-ctl` executor (`--beta` / `--main`).
+
+### Fixed
+- Safe fallback in `update_core()` when switching between modular `beta` and monolithic `main` versions.
+
 ## [3.0.0-beta.2] - 2026-12-08
 
 ### Fixed
