@@ -113,7 +113,7 @@ install_psiphon() {
     mkdir -p "$CORE_DIR"
     chmod 0755 "$CORE_DIR"
 
-    if [ "$force" -eq 0 ] && [ -x "$PSIPHON_BIN" ] && "$PSIPHON_BIN" -version &>/dev/null; then
+    if [ "$force" -eq 0 ] && [ -x "$PSIPHON_BIN" ] && [ -x "$CTL_BIN" ] && "$PSIPHON_BIN" -version &>/dev/null; then
         create_default_psiphon_config
         return 0
     fi

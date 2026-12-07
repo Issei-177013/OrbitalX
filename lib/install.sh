@@ -173,11 +173,11 @@ update_core() {
 
     print_info "Updating from $current_version to $remote_version..."
 
-    local script_path script_dir installed_path="/usr/local/bin/orbitalx"
-    script_path=$(realpath "$0")
-    script_dir=$(dirname "$script_path")
+    local script_path script_dir="" installed_path="/usr/local/bin/orbitalx"
+    script_path=$(realpath "$0" 2>/dev/null || echo "")
+    [ -n "$script_path" ] && script_dir=$(dirname "$script_path")
 
-    if [ -d "${script_dir}/.git" ]; then
+    if [ -n "$script_dir" ] && [ -d "${script_dir}/.git" ]; then
         print_info "Git repository detected. Pulling latest changes (${ORBITALX_BRANCH})..."
         cd "$script_dir"
         if ! git fetch origin "$ORBITALX_BRANCH" || ! { git checkout "$ORBITALX_BRANCH" 2>/dev/null || git checkout -b "$ORBITALX_BRANCH" "origin/${ORBITALX_BRANCH}"; } || ! git pull origin "$ORBITALX_BRANCH"; then

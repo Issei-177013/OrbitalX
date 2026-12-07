@@ -2,6 +2,12 @@
 
 All notable changes to OrbitalX will be documented in this file.
 
+## [3.0.0-beta.4] - 2026-12-08
+
+### Fixed
+- Guard `realpath "$0"` in `update_core()` so `curl .../beta/orbitalx.sh | sudo bash -s update --beta` works cleanly when piped via stdin.
+- Ensure `install_psiphon 0` also installs `orbitalx-ctl` when upgrading from `v2.3.0`.
+
 ## [3.0.0-beta.3] - 2026-12-08
 
 ### Added
