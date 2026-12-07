@@ -47,6 +47,12 @@ jobs:
         with:
           go-version-file: psiphon-tunnel-core/go.mod
 
+      - name: Test OrbitalX Go control plane
+        run: |
+          set -euo pipefail
+          cd control
+          go test -v -count=1 ./...
+
       - name: Fetch Xray-core binaries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -66,6 +72,8 @@ jobs:
       - name: Build and package core bundles
         run: |
           set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          CTL_VER="${TAG#v}"
           CORE_VERSION=$(git -C psiphon-tunnel-core rev-parse --short HEAD)
           mkdir -p dist
           for arch in amd64 arm64; do
@@ -74,9 +82,13 @@ jobs:
               cd psiphon-tunnel-core/ConsoleClient
               CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-s -w" -o "$workdir/ConsoleClient" .
             )
+            (
+              cd control
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-s -w -X main.Version=$CTL_VER" -o "$workdir/orbitalx-ctl" ./cmd/orbitalx-ctl
+            )
             cp "xray/$arch/xray" "$workdir/xray"
             echo "$CORE_VERSION" > "$workdir/core-version.txt"
-            tar -czf "dist/orbitalx-core-linux-${arch}.tar.gz" -C "$workdir" ConsoleClient xray core-version.txt
+            tar -czf "dist/orbitalx-core-linux-${arch}.tar.gz" -C "$workdir" ConsoleClient orbitalx-ctl xray core-version.txt
             rm -rf "$workdir"
           done
 
@@ -87,6 +99,8 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.tag.outputs.tag }}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "OrbitalX $TAG" --notes "OrbitalX release $TAG with prebuilt Psiphon ConsoleClient and Xray-core binaries."
+            PRE_FLAG=""
+            [[ "$TAG" == *-* ]] && PRE_FLAG="--prerelease"
+            gh release create "$TAG" $PRE_FLAG --title "OrbitalX $TAG" --notes "OrbitalX release $TAG with prebuilt Psiphon ConsoleClient, orbitalx-ctl, and Xray-core binaries."
           fi
           gh release upload "$TAG" dist/*.tar.gz --clobber

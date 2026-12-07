@@ -1,0 +1,36 @@
+services:
+  orbitalx:
+    build: .
+    image: ghcr.io/issei-177013/orbitalx:latest
+    container_name: orbitalx
+    restart: unless-stopped
+    # Host networking exposes 127.0.0.1:<port> proxies directly to panels/Xray
+    # running on the host while keeping them bound to loopback only.
+    network_mode: host
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ORBITALX_RUNTIME: process
+      ORBITALX_NO_FIREWALL: "1"
+      ORBITALX_BIND_ADDR: ${ORBITALX_BIND_ADDR:-127.0.0.1}
+      ORBITALX_ROLE: ${ORBITALX_ROLE:-standalone}
+      HUB_PUBLIC_HOST: ${HUB_PUBLIC_HOST:-}
+      HUB_GRPC_LISTEN: ${HUB_GRPC_LISTEN:-0.0.0.0:24443}
+      HUB_API_LISTEN: ${HUB_API_LISTEN:-127.0.0.1:24480}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_ADMIN_IDS: ${TELEGRAM_ADMIN_IDS:-}
+      HUB_ADDR: ${HUB_ADDR:-}
+      HUB_PIN: ${HUB_PIN:-}
+      NODE_TOKEN: ${NODE_TOKEN:-}
+    volumes:
+      - orbitalx_config:/etc/orbitalx
+      - orbitalx_tor_data:/var/lib/orbitalx
+      - orbitalx_psiphon_data:/etc/psiphon-instances
+      - orbitalx_logs:/var/log/orbitalx
+
+volumes:
+  orbitalx_config:
+  orbitalx_tor_data:
+  orbitalx_psiphon_data:
+  orbitalx_logs:
