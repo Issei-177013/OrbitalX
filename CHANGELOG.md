@@ -2,6 +2,11 @@
 
 All notable changes to OrbitalX will be documented in this file.
 
+## [2.4.1] - 2026-12-08
+
+### Fixed
+- Used `.json` suffix on temporary Xray config files validated via `xray run -test -c ...` in `sync_bridge_if_enabled` and `set_upstream` (`v2ray` mode), resolving `core: Failed to get format of .../bridge-xray.json.tmp.<pid>`.
+
 ## [2.4.0] - 2026-12-08
 
 ### Added
