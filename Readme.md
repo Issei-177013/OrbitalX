@@ -102,6 +102,8 @@ sudo orbitalx
 | `show-psiphon-config` | Print active base Psiphon config |
 | `set-upstream <none\|proxy\|v2ray> [val]` | Route Psiphon through a SOCKS/HTTP proxy or V2Ray link/JSON |
 | `test-upstream [proxy\|v2ray] [val]` | Test upstream connectivity and Exit IP |
+| `bridge enable [vless\|vmess\|trojan\|shadowsocks\|socks]` | Expose tunnels as local `127.0.0.1` Xray outbounds (default/best: `vless`) |
+| `bridge <disable\|status\|links\|outbounds>` | Manage bridge, print share links (`vless://...`), or print Xray outbound JSON |
 | `xray-snippet` | Print v2rayNG-compatible Xray `dns`/`outbounds`/`routing` JSON |
 | `backup [file.tar.gz]` | Export OrbitalX configuration archive |
 | `restore <file.tar.gz>` | Restore archive and recreate configs/units/firewall |
@@ -124,7 +126,26 @@ sudo orbitalx set-upstream v2ray "vless://..."
 
 # Print Xray config snippet compatible with v2rayNG
 orbitalx xray-snippet
+
+# Expose Tor/Psiphon tunnels as same-server VLESS outbounds for x-ui / 3x-ui
+sudo orbitalx bridge enable vless
+orbitalx bridge links
+orbitalx bridge outbounds
 ```
+
+---
+
+## 🌉 Local Xray Outbound Bridge (`x-ui` / `3x-ui`)
+
+When running OrbitalX and `x-ui` / `3x-ui` on the same server, `orbitalx bridge enable [protocol]` runs a dedicated local `orbitalx-bridge` Xray service bound strictly to `127.0.0.1` (ports `20000–20999`) so your panel can route traffic out through VLESS/VMess/Trojan/Shadowsocks/SOCKS links or Xray outbound JSON instead of plain SOCKS5.
+
+| Protocol | Local Loopback Security | Best Use Case | Verdict |
+| --- | --- | --- | --- |
+| **`vless`** | `tcp`, `security=none`, `encryption=none` | `x-ui` / `3x-ui` outbound import (`vless://`) | ⭐ **Recommended** — zero double-encryption or TLS cert overhead on `127.0.0.1`, full TCP+UDP relay, automatic DNS & QUIC handling |
+| **`vmess`** | `tcp`, AEAD (`security=none`) | Panels expecting VMess outbound links (`vmess://`) | Good fallback if VLESS isn't desired |
+| **`trojan`** | `tcp`, `security=none` (password auth on loopback) | Trojan-capable outbound configs (`trojan://`) | Slightly heavier framing than VLESS |
+| **`shadowsocks`** | `aes-128-gcm` on loopback | Lightweight Shadowsocks outbound (`ss://`) | Adds extra local symmetric cipher CPU overhead |
+| **`socks`** | Loopback bridged SOCKS5 (`udp=true`) | Legacy SOCKS consumers needing bridge DNS/QUIC rules | Use direct tunnel SOCKS port unless bridge DNS/QUIC handling is needed |
 
 ---
 
@@ -153,6 +174,8 @@ To make **both v2rayNG and Karing** work reliably:
 | `/etc/orbitalx/psiphon-extra.json` | Optional user-supplied Psiphon deployment JSON |
 | `/etc/orbitalx/upstream.json` | Upstream mode (`none` / `proxy` / `v2ray`) |
 | `/etc/orbitalx/upstream-xray.json` | Generated Xray config for V2Ray upstream |
+| `/etc/orbitalx/bridge.json` | Local outbound bridge state, protocol, and port map |
+| `/etc/orbitalx/bridge-xray.json` | Generated local Xray config for `orbitalx-bridge.service` |
 | `/etc/orbitalx/monitor_interval.conf` | Monitor interval in seconds |
 | `/etc/orbitalx/autorestart.conf` | Scheduled auto-restart policy |
 | `/etc/psiphon/ConsoleClient` | Psiphon tunnel core binary |

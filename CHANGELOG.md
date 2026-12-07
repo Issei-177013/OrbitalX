@@ -2,6 +2,15 @@
 
 All notable changes to OrbitalX will be documented in this file.
 
+## [2.4.0] - 2026-12-08
+
+### Added
+- **Local Multi-Protocol Xray Outbound Bridge (`orbitalx-bridge.service`)**: Exposes active Tor and Psiphon tunnels on `127.0.0.1` (`20000–20999`) via `vless` (**Recommended default**: TCP, `security=none`, zero extra cipher/TLS overhead on loopback), `vmess`, `trojan`, `shadowsocks`, or bridged `socks` so same-server panels like `x-ui` / `3x-ui` can import ready-to-use outbound links (`orbitalx bridge links`) or raw Xray outbound JSON (`orbitalx bridge outbounds`).
+- **TUI & CLI Integration**: Added main menu item `12` (`Xray Outbound Bridge`), CLI subcommands `bridge <enable|disable|status|links|outbounds>`, firewall/port collision protection, automatic bridge sync on tunnel/update/restore lifecycle events, and DNS/QUIC handling inside the bridge Xray config.
+
+### Fixed
+- Guarded `realpath "$0"` in `update_core` against unexpected `set -e` failures.
+
 ## [2.3.0] - 2026-12-07
 
 ### Added
