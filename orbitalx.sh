@@ -30,6 +30,10 @@ PSIPHON_EXTRA_CONFIG="${CONFIG_DIR}/psiphon-extra.json"
 UPSTREAM_FILE="${CONFIG_DIR}/upstream.json"
 UPSTREAM_XRAY_CONFIG="${CONFIG_DIR}/upstream-xray.json"
 UPSTREAM_XRAY_PORT=18999
+BRIDGE_FILE="${CONFIG_DIR}/bridge.json"
+BRIDGE_XRAY_CONFIG="${CONFIG_DIR}/bridge-xray.json"
+BRIDGE_PORT_MIN=20000
+BRIDGE_PORT_MAX=20999
 
 DEFAULT_MONITOR_INTERVAL=600
 TUI_MODE=0
@@ -514,6 +518,12 @@ EOF
         chmod 0640 "$UPSTREAM_FILE"
         chown root:"$SERVICE_USER" "$UPSTREAM_FILE" 2>/dev/null || true
     fi
+
+    if [ ! -f "$BRIDGE_FILE" ]; then
+        echo '{"enabled":false,"protocol":"vless","instances":{}}' > "$BRIDGE_FILE"
+        chmod 0640 "$BRIDGE_FILE"
+        chown root:"$SERVICE_USER" "$BRIDGE_FILE" 2>/dev/null || true
+    fi
 }
 
 # ==================== PORT ALLOCATION & FIREWALL ====================
@@ -524,6 +534,9 @@ is_port_busy() {
         return 0
     fi
     if [ "$port" -eq "$UPSTREAM_XRAY_PORT" ]; then
+        return 0
+    fi
+    if [ -f "$BRIDGE_FILE" ] && jq -e --argjson p "$port" '.instances // {} | to_entries[] | select(.value.port == $p)' "$BRIDGE_FILE" &>/dev/null; then
         return 0
     fi
     if command -v ss &>/dev/null && ss -ltn "sport = :${port}" 2>/dev/null | grep -qE ":${port}\b"; then
@@ -604,6 +617,13 @@ sync_firewall() {
 
     if [ -f "$UPSTREAM_XRAY_CONFIG" ]; then
         ports+=("$UPSTREAM_XRAY_PORT")
+    fi
+
+    if [ -f "$BRIDGE_FILE" ] && jq -e '.enabled == true' "$BRIDGE_FILE" &>/dev/null; then
+        local bp
+        while IFS= read -r bp; do
+            [ -n "$bp" ] && ports+=("$bp")
+        done < <(jq -r '.instances // {} | to_entries[].value.port // empty' "$BRIDGE_FILE" 2>/dev/null || true)
     fi
 
     local p holder
@@ -992,6 +1012,7 @@ EOF
     fi
 
     echo "${instance_id}:TOR:${country}:${port}:${control_port}:${exit_ip}:active" >> "$INSTANCES_FILE"
+    sync_bridge_if_enabled || true
     sync_firewall
     log_info "Created Tor instance ${instance_id} on port ${port} with IP ${exit_ip}"
     print_info "Tor ${instance_id} created ($(get_full_name "$country")) on 127.0.0.1:${port} (IP: ${exit_ip})"
@@ -1021,6 +1042,7 @@ tor_remove_instance() {
 
     rm -rf "${DATA_DIR:?}/${instance_id}"
     sed -i "/^${instance_id}:/d" "$INSTANCES_FILE"
+    sync_bridge_if_enabled || true
     sync_firewall
     log_info "Removed Tor instance ${instance_id}"
     print_info "Tor ${instance_id} removed"
@@ -1232,6 +1254,7 @@ psiphon_create_instance() {
     fi
 
     echo "${instance_id}:PSIPHON:${country}:${socks_port}:${http_port}:active" >> "$INSTANCES_FILE"
+    sync_bridge_if_enabled || true
     sync_firewall
 
     local landed
@@ -1269,6 +1292,7 @@ psiphon_remove_instance() {
 
     rm -rf "${PSIPHON_BASE_DIR:?}/${instance_id}"
     sed -i "/^${instance_id}:/d" "$INSTANCES_FILE"
+    sync_bridge_if_enabled || true
     sync_firewall
     log_info "Removed Psiphon instance ${instance_id}"
     print_info "Psiphon ${instance_id} removed"
@@ -1708,6 +1732,377 @@ test_upstream_connection() {
     return 1
 }
 
+# ==================== XRAY OUTBOUND BRIDGE ====================
+
+build_bridge_xray_json() {
+    local proto=$1
+    local bridge_file=$2
+    local instances_file=$3
+    local out_xray_cfg=$4
+    local port_min=${5:-20000}
+    local port_max=${6:-20999}
+
+    python3 - "$proto" "$bridge_file" "$instances_file" "$out_xray_cfg" "$port_min" "$port_max" << 'PYEOF'
+import json, os, secrets, socket, sys, uuid
+
+proto, bridge_path, inst_path, out_path, pmin, pmax = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), int(sys.argv[6])
+valid_protos = ("vless", "vmess", "trojan", "shadowsocks", "socks")
+if proto not in valid_protos:
+    raise ValueError(f"Unsupported bridge protocol: {proto}")
+
+state = {"enabled": True, "protocol": proto, "instances": {}}
+if os.path.isfile(bridge_path):
+    try:
+        with open(bridge_path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                state["instances"] = loaded.get("instances") or {}
+    except Exception:
+        pass
+
+instances = []
+used_ports = set()
+if os.path.isfile(inst_path):
+    with open(inst_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split(":")
+            if len(parts) < 5:
+                continue
+            inst_id, inst_type, country, socks_port = parts[0], parts[1], parts[2], int(parts[3])
+            used_ports.add(socks_port)
+            if len(parts) >= 5 and parts[4].isdigit():
+                used_ports.add(int(parts[4]))
+            instances.append((inst_id, inst_type, country, socks_port))
+
+for v in state["instances"].values():
+    if isinstance(v, dict) and isinstance(v.get("port"), int):
+        used_ports.add(v["port"])
+
+def port_free_local(p):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        return s.connect_ex(("127.0.0.1", p)) != 0
+
+def alloc_port():
+    for p in range(pmin, pmax + 1):
+        if p not in used_ports and port_free_local(p):
+            used_ports.add(p)
+            return p
+    raise RuntimeError(f"No free port in {pmin}-{pmax}")
+
+new_map = {}
+inbounds = []
+outbounds = [
+    {"tag": "DIRECT", "protocol": "freedom"},
+    {"tag": "BLOCK", "protocol": "blackhole"},
+    {"tag": "DNS-OUT", "protocol": "dns"},
+]
+rules = [
+    {"type": "field", "port": 53, "network": "udp", "outboundTag": "DNS-OUT"},
+    {"type": "field", "protocol": ["quic"], "outboundTag": "BLOCK"},
+    {"type": "field", "network": "udp", "port": 443, "outboundTag": "BLOCK"},
+]
+
+for inst_id, inst_type, country, socks_port in instances:
+    prev = state["instances"].get(inst_id) or {}
+    bport = prev.get("port")
+    if not isinstance(bport, int) or bport < pmin or bport > pmax:
+        bport = alloc_port()
+    secret = prev.get("secret")
+    if proto in ("vless", "vmess"):
+        try:
+            uuid.UUID(str(secret))
+        except Exception:
+            secret = str(uuid.uuid4())
+    elif proto in ("trojan", "shadowsocks"):
+        if not secret or len(str(secret)) < 12:
+            secret = secrets.token_urlsafe(16)
+    else:
+        secret = ""
+
+    new_map[inst_id] = {"port": bport, "secret": secret, "socks_port": socks_port}
+    in_tag = f"bridge-in-{inst_id}"
+    out_tag = f"tunnel-{inst_id}"
+
+    inb = {
+        "tag": in_tag,
+        "listen": "127.0.0.1",
+        "port": bport,
+        "protocol": proto,
+        "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"]},
+    }
+    if proto == "vless":
+        inb["settings"] = {"clients": [{"id": secret}], "decryption": "none"}
+        inb["streamSettings"] = {"network": "tcp", "security": "none"}
+    elif proto == "vmess":
+        inb["settings"] = {"clients": [{"id": secret, "alterId": 0}]}
+        inb["streamSettings"] = {"network": "tcp", "security": "none"}
+    elif proto == "trojan":
+        inb["settings"] = {"clients": [{"password": secret}]}
+        inb["streamSettings"] = {"network": "tcp", "security": "none"}
+    elif proto == "shadowsocks":
+        inb["settings"] = {"method": "aes-128-gcm", "password": secret, "network": "tcp,udp"}
+    elif proto == "socks":
+        inb["settings"] = {"auth": "noauth", "udp": True}
+
+    inbounds.append(inb)
+    outbounds.append({
+        "tag": out_tag,
+        "protocol": "socks",
+        "settings": {"servers": [{"address": "127.0.0.1", "port": socks_port}]},
+    })
+    rules.append({"type": "field", "inboundTag": [in_tag], "outboundTag": out_tag})
+
+state["instances"] = new_map
+tmp_bridge = bridge_path + ".tmp"
+with open(tmp_bridge, "w", encoding="utf-8") as f:
+    json.dump(state, f, indent=2)
+os.replace(tmp_bridge, bridge_path)
+
+cfg = {
+    "log": {"loglevel": "warning"},
+    "dns": {"servers": ["https+local://1.1.1.1/dns-query", "8.8.8.8"]},
+    "inbounds": inbounds,
+    "outbounds": outbounds,
+    "routing": {"domainStrategy": "IPIfNonMatch", "rules": rules},
+}
+if inbounds:
+    tmp_out = out_path + ".tmp"
+    with open(tmp_out, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp_out, out_path)
+elif os.path.isfile(out_path):
+    os.remove(out_path)
+PYEOF
+}
+
+write_bridge_unit() {
+    cat > /etc/systemd/system/orbitalx-bridge.service << EOF
+[Unit]
+Description=OrbitalX Local Xray Multi-Protocol Bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${XRAY_BIN} run -c ${BRIDGE_XRAY_CONFIG}
+Restart=always
+RestartSec=5
+User=${SERVICE_USER}
+Group=${SERVICE_USER}
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=${BRIDGE_XRAY_CONFIG}
+MemoryMax=512M
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+sync_bridge_if_enabled() {
+    [ -f "$BRIDGE_FILE" ] || return 0
+    local enabled proto
+    enabled=$(jq -r '.enabled // false' "$BRIDGE_FILE" 2>/dev/null || echo "false")
+    [ "$enabled" = "true" ] || return 0
+
+    proto=$(jq -r '.protocol // "vless"' "$BRIDGE_FILE" 2>/dev/null || echo "vless")
+    [ -x "$XRAY_BIN" ] || { set_error "Xray binary not found at $XRAY_BIN. Run 'orbitalx update-core'."; return 1; }
+
+    local tmp_xray="${BRIDGE_XRAY_CONFIG}.tmp.$$"
+    build_bridge_xray_json "$proto" "$BRIDGE_FILE" "$INSTANCES_FILE" "$tmp_xray" "$BRIDGE_PORT_MIN" "$BRIDGE_PORT_MAX" || {
+        rm -f "$tmp_xray"
+        set_error "Failed to generate bridge Xray config."
+        return 1
+    }
+    chmod 0640 "$BRIDGE_FILE"
+    chown root:"$SERVICE_USER" "$BRIDGE_FILE" 2>/dev/null || true
+
+    if [ ! -f "$tmp_xray" ]; then
+        systemctl stop orbitalx-bridge.service 2>/dev/null || true
+        systemctl disable orbitalx-bridge.service 2>/dev/null || true
+        rm -f "$BRIDGE_XRAY_CONFIG"
+        return 0
+    fi
+
+    local test_out
+    if ! test_out=$("$XRAY_BIN" run -test -c "$tmp_xray" 2>&1); then
+        rm -f "$tmp_xray"
+        set_error "Xray rejected bridge config: ${test_out}"
+        return 1
+    fi
+    mv "$tmp_xray" "$BRIDGE_XRAY_CONFIG"
+    chmod 0640 "$BRIDGE_XRAY_CONFIG"
+    chown root:"$SERVICE_USER" "$BRIDGE_XRAY_CONFIG" 2>/dev/null || true
+
+    ensure_service_user || return 1
+    write_bridge_unit
+    systemctl daemon-reload
+    systemctl enable orbitalx-bridge.service >/dev/null 2>&1
+    systemctl restart orbitalx-bridge.service
+    return 0
+}
+
+bridge_enable() {
+    local proto="${1:-vless}"
+    proto=$(echo "$proto" | tr '[:upper:]' '[:lower:]')
+    [ "$proto" = "ss" ] && proto="shadowsocks"
+    case "$proto" in
+        vless|vmess|trojan|shadowsocks|socks) ;;
+        *) set_error "Invalid protocol '$proto'. Choose: vless (recommended), vmess, trojan, shadowsocks, socks"; return 1 ;;
+    esac
+    [ -x "$XRAY_BIN" ] || { set_error "Xray binary not found at $XRAY_BIN. Run 'orbitalx update-core'."; return 1; }
+
+    local tmp="${BRIDGE_FILE}.tmp.$$"
+    if [ -f "$BRIDGE_FILE" ]; then
+        jq --arg p "$proto" '.enabled = true | .protocol = $p' "$BRIDGE_FILE" > "$tmp"
+    else
+        jq -n --arg p "$proto" '{enabled:true, protocol:$p, instances:{}}' > "$tmp"
+    fi
+    mv "$tmp" "$BRIDGE_FILE"
+    chmod 0640 "$BRIDGE_FILE"
+    chown root:"$SERVICE_USER" "$BRIDGE_FILE" 2>/dev/null || true
+
+    sync_bridge_if_enabled || return 1
+    sync_firewall
+    if [ -s "$INSTANCES_FILE" ]; then
+        print_info "Xray Outbound Bridge enabled (protocol: ${proto})."
+    else
+        print_info "Xray Outbound Bridge enabled (protocol: ${proto}). It will start automatically when you create an instance."
+    fi
+}
+
+bridge_disable() {
+    systemctl stop orbitalx-bridge.service 2>/dev/null || true
+    systemctl disable orbitalx-bridge.service 2>/dev/null || true
+    rm -f /etc/systemd/system/orbitalx-bridge.service "$BRIDGE_XRAY_CONFIG"
+    systemctl daemon-reload
+    if [ -f "$BRIDGE_FILE" ]; then
+        local tmp="${BRIDGE_FILE}.tmp.$$"
+        jq '.enabled = false' "$BRIDGE_FILE" > "$tmp"
+        mv "$tmp" "$BRIDGE_FILE"
+        chmod 0640 "$BRIDGE_FILE"
+        chown root:"$SERVICE_USER" "$BRIDGE_FILE" 2>/dev/null || true
+    fi
+    sync_firewall
+    print_info "Xray Outbound Bridge disabled."
+}
+
+bridge_links() {
+    [ -f "$BRIDGE_FILE" ] || { set_error "Bridge not configured. Run 'orbitalx bridge enable vless'."; return 1; }
+    local enabled
+    enabled=$(jq -r '.enabled // false' "$BRIDGE_FILE")
+    [ "$enabled" = "true" ] || { set_error "Bridge is currently disabled. Run 'orbitalx bridge enable vless'."; return 1; }
+
+    python3 - "$BRIDGE_FILE" "$JSON_OUTPUT" << 'PYEOF'
+import base64, json, sys, urllib.parse
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    b = json.load(f)
+as_json = sys.argv[2] == "1"
+proto = b.get("protocol", "vless")
+items = []
+for inst_id, info in sorted((b.get("instances") or {}).items()):
+    port = info["port"]
+    sec = info.get("secret", "")
+    tag = urllib.parse.quote(inst_id)
+    if proto == "vless":
+        link = f"vless://{sec}@127.0.0.1:{port}?type=tcp&security=none&encryption=none#{tag}"
+    elif proto == "vmess":
+        obj = {"v": "2", "ps": inst_id, "add": "127.0.0.1", "port": str(port), "id": sec, "aid": "0", "scy": "auto", "net": "tcp", "type": "none", "tls": "none"}
+        link = "vmess://" + base64.b64encode(json.dumps(obj, separators=(",", ":")).encode()).decode()
+    elif proto == "trojan":
+        link = f"trojan://{urllib.parse.quote(sec)}@127.0.0.1:{port}?security=none&type=tcp#{tag}"
+    elif proto == "shadowsocks":
+        cred = base64.b64encode(f"aes-128-gcm:{sec}".encode()).decode()
+        link = f"ss://{cred}@127.0.0.1:{port}#{tag}"
+    else:
+        link = f"socks://127.0.0.1:{port}#{tag}"
+    items.append({"id": inst_id, "protocol": proto, "port": port, "link": link})
+
+if as_json:
+    print(json.dumps(items, indent=2))
+else:
+    for it in items:
+        print(f"{it['id']} ({it['protocol']} 127.0.0.1:{it['port']}):\n  {it['link']}")
+PYEOF
+}
+
+bridge_outbounds() {
+    [ -f "$BRIDGE_FILE" ] || { set_error "Bridge not configured. Run 'orbitalx bridge enable vless'."; return 1; }
+    local enabled
+    enabled=$(jq -r '.enabled // false' "$BRIDGE_FILE")
+    [ "$enabled" = "true" ] || { set_error "Bridge is currently disabled. Run 'orbitalx bridge enable vless'."; return 1; }
+
+    python3 - "$BRIDGE_FILE" << 'PYEOF'
+import json, sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    b = json.load(f)
+proto = b.get("protocol", "vless")
+outs = []
+for inst_id, info in sorted((b.get("instances") or {}).items()):
+    port = info["port"]
+    sec = info.get("secret", "")
+    tag = f"{inst_id}_{proto.upper()}"
+    if proto == "vless":
+        o = {
+            "tag": tag, "protocol": "vless",
+            "settings": {"vnext": [{"address": "127.0.0.1", "port": port, "users": [{"id": sec, "encryption": "none"}]}]},
+            "streamSettings": {"network": "tcp", "security": "none"},
+        }
+    elif proto == "vmess":
+        o = {
+            "tag": tag, "protocol": "vmess",
+            "settings": {"vnext": [{"address": "127.0.0.1", "port": port, "users": [{"id": sec, "alterId": 0, "security": "auto"}]}]},
+            "streamSettings": {"network": "tcp", "security": "none"},
+        }
+    elif proto == "trojan":
+        o = {
+            "tag": tag, "protocol": "trojan",
+            "settings": {"servers": [{"address": "127.0.0.1", "port": port, "password": sec}]},
+            "streamSettings": {"network": "tcp", "security": "none"},
+        }
+    elif proto == "shadowsocks":
+        o = {
+            "tag": tag, "protocol": "shadowsocks",
+            "settings": {"servers": [{"address": "127.0.0.1", "port": port, "method": "aes-128-gcm", "password": sec}]},
+        }
+    else:
+        o = {
+            "tag": tag, "protocol": "socks",
+            "settings": {"servers": [{"address": "127.0.0.1", "port": port}]},
+        }
+    outs.append(o)
+
+print(json.dumps({"outbounds": outs}, indent=2))
+PYEOF
+}
+
+bridge_status() {
+    local enabled="false" proto="vless" state="inactive" count=0
+    if [ -f "$BRIDGE_FILE" ]; then
+        enabled=$(jq -r '.enabled // false' "$BRIDGE_FILE" 2>/dev/null || echo "false")
+        proto=$(jq -r '.protocol // "vless"' "$BRIDGE_FILE" 2>/dev/null || echo "vless")
+        count=$(jq -r '.instances // {} | length' "$BRIDGE_FILE" 2>/dev/null || echo 0)
+    fi
+    systemctl is-active --quiet orbitalx-bridge.service 2>/dev/null && state="active"
+    if [ $JSON_OUTPUT -eq 1 ]; then
+        jq -n --argjson en "$enabled" --arg p "$proto" --arg st "$state" --argjson cnt "$count" \
+            '{enabled:$en,protocol:$p,service:$st,instances:$cnt}'
+    else
+        echo "Bridge Enabled : $enabled"
+        echo "Protocol       : $proto"
+        echo "Service Status : $state"
+        echo "Bridged Tunnels: $count"
+    fi
+}
+
 # ==================== XRAY SNIPPET & BACKUP/RESTORE ====================
 
 generate_xray_snippet() {
@@ -1863,6 +2258,7 @@ EOF
         done < "$INSTANCES_FILE"
     fi
 
+    sync_bridge_if_enabled || true
     sync_firewall
     print_info "Restore completed successfully."
 }
@@ -2023,9 +2419,10 @@ main_menu() {
             9 "Stop All Instances" \
             10 "Monitor & Auto-Restart Settings" \
             11 "Upstream Proxy / V2Ray" \
-            12 "Xray / v2rayNG Snippet" \
-            13 "Administration" \
-            14 "Exit" \
+            12 "Xray Outbound Bridge (VLESS/VMess/SS/...)" \
+            13 "Xray / v2rayNG Snippet" \
+            14 "Administration" \
+            15 "Exit" \
             2>&1 >/dev/tty) || { clear; exit 0; }
 
         case $choice in
@@ -2040,9 +2437,10 @@ main_menu() {
             9) stop_all_tui ;;
             10) set_interval_tui ;;
             11) upstream_menu_tui ;;
-            12) show_xray_snippet_tui ;;
-            13) admin_menu ;;
-            14) clear; exit 0 ;;
+            12) bridge_menu_tui ;;
+            13) show_xray_snippet_tui ;;
+            14) admin_menu ;;
+            15) clear; exit 0 ;;
         esac
     done
 }
@@ -2364,6 +2762,53 @@ upstream_menu_tui() {
     done
 }
 
+bridge_menu_tui() {
+    while true; do
+        local en="false" proto="vless" st="inactive"
+        if [ -f "$BRIDGE_FILE" ]; then
+            en=$(jq -r '.enabled // false' "$BRIDGE_FILE" 2>/dev/null || echo "false")
+            proto=$(jq -r '.protocol // "vless"' "$BRIDGE_FILE" 2>/dev/null || echo "vless")
+        fi
+        systemctl is-active --quiet orbitalx-bridge.service 2>/dev/null && st="active"
+
+        local choice
+        choice=$(dialog --clear --title "Xray Local Outbound Bridge" \
+            --menu "Enabled: ${en} | Protocol: ${proto} | Service: ${st}" 17 72 7 \
+            1 "Enable / Set Protocol: VLESS (Recommended)" \
+            2 "Enable / Set Protocol: VMess" \
+            3 "Enable / Set Protocol: Trojan" \
+            4 "Enable / Set Protocol: Shadowsocks (AES-128-GCM)" \
+            5 "Enable / Set Protocol: SOCKS5 (with Xray DNS/QUIC fix)" \
+            6 "View Share Links / Outbounds JSON" \
+            7 "Disable Bridge" \
+            8 "Back" \
+            2>&1 >/dev/tty) || break
+
+        case $choice in
+            1) bridge_enable vless && dialog --msgbox "Bridge enabled (VLESS)." 6 35 || show_error_tui ;;
+            2) bridge_enable vmess && dialog --msgbox "Bridge enabled (VMess)." 6 35 || show_error_tui ;;
+            3) bridge_enable trojan && dialog --msgbox "Bridge enabled (Trojan)." 6 35 || show_error_tui ;;
+            4) bridge_enable shadowsocks && dialog --msgbox "Bridge enabled (Shadowsocks)." 6 40 || show_error_tui ;;
+            5) bridge_enable socks && dialog --msgbox "Bridge enabled (Bridged SOCKS5)." 6 42 || show_error_tui ;;
+            6)
+                local tmp_b
+                tmp_b=$(mktemp)
+                {
+                    echo "=== SHARE LINKS (import into x-ui / 3x-ui) ==="
+                    bridge_links 2>&1 || true
+                    echo ""
+                    echo "=== XRAY OUTBOUNDS JSON ==="
+                    bridge_outbounds 2>&1 || true
+                } > "$tmp_b"
+                dialog --title "OrbitalX Bridge Outbounds" --textbox "$tmp_b" 24 85
+                rm -f "$tmp_b"
+                ;;
+            7) bridge_disable && dialog --msgbox "Bridge disabled." 6 35 || show_error_tui ;;
+            8) break ;;
+        esac
+    done
+}
+
 show_xray_snippet_tui() {
     local tmp_file
     tmp_file=$(mktemp)
@@ -2581,11 +3026,11 @@ update_core() {
 
     print_info "Updating from $current_version to $remote_version..."
 
-    local script_path script_dir installed_path="/usr/local/bin/orbitalx"
-    script_path=$(realpath "$0")
-    script_dir=$(dirname "$script_path")
+    local script_path script_dir="" installed_path="/usr/local/bin/orbitalx"
+    script_path=$(realpath "$0" 2>/dev/null || echo "")
+    [ -n "$script_path" ] && script_dir=$(dirname "$script_path")
 
-    if [ -d "${script_dir}/.git" ]; then
+    if [ -n "$script_dir" ] && [ -d "${script_dir}/.git" ]; then
         print_info "Git repository detected. Pulling latest changes..."
         cd "$script_dir"
         if ! git pull; then
@@ -2631,6 +3076,7 @@ post_update_core() {
     install_psiphon 1 || true
     install_firewall_service || true
     migrate_existing_setup
+    sync_bridge_if_enabled || true
     systemctl restart orbitalx-monitor 2>/dev/null || true
     print_info "Post-update migration complete (v$(get_version))."
 }
@@ -2651,10 +3097,11 @@ uninstall_core() {
         done < "$INSTANCES_FILE"
     fi
 
-    systemctl stop orbitalx-monitor orbitalx-upstream orbitalx-firewall 2>/dev/null || true
-    systemctl disable orbitalx-monitor orbitalx-upstream orbitalx-firewall 2>/dev/null || true
+    systemctl stop orbitalx-monitor orbitalx-upstream orbitalx-bridge orbitalx-firewall 2>/dev/null || true
+    systemctl disable orbitalx-monitor orbitalx-upstream orbitalx-bridge orbitalx-firewall 2>/dev/null || true
     rm -f /etc/systemd/system/orbitalx-monitor.service \
           /etc/systemd/system/orbitalx-upstream.service \
+          /etc/systemd/system/orbitalx-bridge.service \
           /etc/systemd/system/orbitalx-firewall.service
     rm -f /usr/local/bin/orbitalx /usr/local/bin/VERSION
     remove_firewall_rules
@@ -2994,6 +3441,31 @@ cli_mode() {
         xray-snippet)
             generate_xray_snippet
             ;;
+        bridge)
+            case "${2:-status}" in
+                enable)
+                    check_root; create_dirs
+                    bridge_enable "${3:-vless}" || { print_error "$LAST_ERROR"; exit 1; }
+                    ;;
+                disable)
+                    check_root
+                    bridge_disable
+                    ;;
+                links)
+                    bridge_links || { print_error "$LAST_ERROR"; exit 1; }
+                    ;;
+                outbounds)
+                    bridge_outbounds || { print_error "$LAST_ERROR"; exit 1; }
+                    ;;
+                status)
+                    bridge_status
+                    ;;
+                *)
+                    print_error "Usage: orbitalx bridge <enable [vless|vmess|trojan|shadowsocks|socks]|disable|links|outbounds|status>"
+                    exit 1
+                    ;;
+            esac
+            ;;
         backup)
             check_root
             backup_config "${2:-}" || { print_error "$LAST_ERROR"; exit 1; }
@@ -3031,6 +3503,9 @@ CLI Commands:
   set-upstream <none|proxy|v2ray> [val] Route Psiphon through proxy or V2Ray link
   test-upstream [proxy|v2ray] [val]     Test upstream connectivity
   xray-snippet                          Print v2rayNG-compatible Xray JSON snippet
+  bridge enable [vless|vmess|trojan|shadowsocks|socks]
+                                        Expose tunnels as Xray outbounds on 127.0.0.1 (vless recommended)
+  bridge disable|status|links|outbounds Manage local Xray Outbound Bridge
   backup [file.tar.gz]                  Export OrbitalX configuration archive
   restore <file.tar.gz>                 Restore configuration and recreate services
   status [--json]                       Show status TUI or JSON
