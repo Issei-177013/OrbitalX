@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to OrbitalX will be documented in this file.
+
+## [2.3.0] - 2026-12-07
+
+### Added
+- Multi-arch GitHub Actions build workflow (`.github/workflows/release-core.yml`) packaging official `Psiphon-Labs/psiphon-tunnel-core` (`ConsoleClient`) and `XTLS/Xray-core` for `amd64` and `arm64`.
+- Custom Psiphon deployment JSON support (`set-psiphon-config`, `show-psiphon-config`) with `ANY` region support.
+- Real tunnel diagnostics and probing (`orbitalx test`) measuring HTTPS latency, Exit IP, landed `ConnectedServerRegion`, and Google/Gemini reachability.
+- Active `monitor_daemon` implementation with Tor circuit rotation/recovery, stalled Psiphon restart recovery, and scheduled auto-restart (`set-autorestart`).
+- Upstream proxy support (`set-upstream`, `test-upstream`) for `socks5://`, `socks4a://`, `http://`, and V2Ray share links (`vless://`, `vmess://`, `trojan://`, `ss://`) via bundled Xray.
+- `orbitalx xray-snippet` generator and documentation for v2rayNG-compatible Xray DNS/QUIC/Sniffing configuration.
+- Portable `backup` and `restore` commands, `--json` output on `list`/`test`/`status`, and `dnf`/`pacman` package manager support.
+
+### Changed
+- Migrated Psiphon binary path to `/etc/psiphon/ConsoleClient` with automatic legacy migration and restart of active units on `update`.
+- Updated smart port allocation to check live sockets via `ss` and support configurable port ranges.
+- Expanded supported Psiphon regions (`AU`, `BR`, `ID`, `LT`, `ANY`).
+
+### Fixed
+- Resolved `update_core()` in-memory execution issue via `post-update` re-invocation and added automatic migration hook in `monitor_daemon()` when upgrading from `v2.2.x`.
+- Fixed 6-field vs 7-field `instances.conf` status parsing and TUI installation status message.
+
+### Security
+- Tunnel and upstream systemd services now run as unprivileged system user `orbitalx` with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, and `PrivateTmp=true`.
+- Enforced `ListenInterface: "lo"` and protected port/data fields after merging custom Psiphon JSON.
+- Added `ORBITALX-SOCKS` `iptables` chain (`orbitalx-firewall.service`) blocking non-loopback TCP access to OrbitalX-managed ports.
+
+## [2.2.6] - 2026-04-01
+
+### Fixed
+- Updated documentation and Psiphon default config handling.
