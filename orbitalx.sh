@@ -1623,7 +1623,7 @@ set_upstream_mode() {
                 set_error "Xray binary not found at $XRAY_BIN. Run 'orbitalx update-core' or use proxy mode."
                 return 1
             fi
-            local tmp_cfg="${UPSTREAM_XRAY_CONFIG}.tmp.$$"
+            local tmp_cfg="${UPSTREAM_XRAY_CONFIG%.json}.tmp.$$.json"
             if ! build_xray_upstream_json "$value" "$UPSTREAM_XRAY_PORT" "$tmp_cfg"; then
                 rm -f "$tmp_cfg"
                 set_error "Could not parse V2Ray share link or outbound JSON."
@@ -1914,7 +1914,7 @@ sync_bridge_if_enabled() {
     proto=$(jq -r '.protocol // "vless"' "$BRIDGE_FILE" 2>/dev/null || echo "vless")
     [ -x "$XRAY_BIN" ] || { set_error "Xray binary not found at $XRAY_BIN. Run 'orbitalx update-core'."; return 1; }
 
-    local tmp_xray="${BRIDGE_XRAY_CONFIG}.tmp.$$"
+    local tmp_xray="${BRIDGE_XRAY_CONFIG%.json}.tmp.$$.json"
     build_bridge_xray_json "$proto" "$BRIDGE_FILE" "$INSTANCES_FILE" "$tmp_xray" "$BRIDGE_PORT_MIN" "$BRIDGE_PORT_MAX" || {
         rm -f "$tmp_xray"
         set_error "Failed to generate bridge Xray config."
