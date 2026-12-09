@@ -2,6 +2,17 @@
 
 All notable changes to OrbitalX will be documented in this file.
 
+## [2.5.0] - 2026-12-09
+
+### Added
+- **Configurable Psiphon Priority Mode (`sticky` / `stability`)**: Added `orbitalx set-psiphon-mode <sticky|stability>` and TUI setting under `Monitor & Auto-Restart Settings` (stored in `/etc/orbitalx/psiphon_mode.conf`, default: `sticky`).
+  - `sticky`: Sets `TunnelPoolSize: 1` and `EstablishTunnelServerAffinityGracePeriodMilliseconds: 10000` (when unset in custom JSON) and requires `3` consecutive probe failures before restarting Psiphon, preserving the current exit IP and location.
+  - `stability`: Prioritizes rapid recovery by restarting on `1` failed probe without extra server-affinity grace time.
+- **Lightweight SOCKS5 Connectivity Probing (`check_socks_connectivity`)**: Uses lightweight `generate_204` endpoints (`cp.cloudflare.com`, `www.gstatic.com`) with `example.com` fallback before declaring a Psiphon tunnel unreachable.
+
+### Fixed
+- Eliminated false-positive Psiphon restarts in `monitor_daemon` caused by transient timeouts or rate-limiting/blocking on `api.ipify.org` and `checkip.amazonaws.com`.
+
 ## [2.4.1] - 2026-12-08
 
 ### Fixed

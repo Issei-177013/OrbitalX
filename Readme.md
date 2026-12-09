@@ -98,6 +98,7 @@ sudo orbitalx
 | `start \| stop \| restart \| remove <ID>` | Control or remove an instance |
 | `set-interval <SECONDS>` | Set monitor check interval in seconds (min 30, default 600) |
 | `set-autorestart <HOURS>` | Enable scheduled auto-restart every N hours (`0` disables) |
+| `set-psiphon-mode <sticky\|stability>` | Choose Psiphon priority: `sticky` (keep IP/location) or `stability` (fast recovery) |
 | `set-psiphon-config <file\|-\|clear>` | Set or clear custom Psiphon deployment JSON |
 | `show-psiphon-config` | Print active base Psiphon config |
 | `set-upstream <none\|proxy\|v2ray> [val]` | Route Psiphon through a SOCKS/HTTP proxy or V2Ray link/JSON |
@@ -178,6 +179,7 @@ To make **both v2rayNG and Karing** work reliably:
 | `/etc/orbitalx/bridge-xray.json` | Generated local Xray config for `orbitalx-bridge.service` |
 | `/etc/orbitalx/monitor_interval.conf` | Monitor interval in seconds |
 | `/etc/orbitalx/autorestart.conf` | Scheduled auto-restart policy |
+| `/etc/orbitalx/psiphon_mode.conf` | Psiphon priority mode (`sticky` or `stability`) |
 | `/etc/psiphon/ConsoleClient` | Psiphon tunnel core binary |
 | `/etc/psiphon/xray` | Bundled Xray binary (for V2Ray upstream mode) |
 | `/etc/psiphon-instances/<ID>/` | Per-instance Psiphon config & data |
