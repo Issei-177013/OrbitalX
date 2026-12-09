@@ -26,6 +26,7 @@ PORT_ALLOC_FILE="${CONFIG_DIR}/port_allocator.conf"
 MONITOR_INTERVAL_FILE="${CONFIG_DIR}/monitor_interval.conf"
 AUTORESTART_CONF="${CONFIG_DIR}/autorestart.conf"
 LAST_AUTORESTART_FILE="${CONFIG_DIR}/last_autorestart"
+PSIPHON_MODE_FILE="${CONFIG_DIR}/psiphon_mode.conf"
 PSIPHON_EXTRA_CONFIG="${CONFIG_DIR}/psiphon-extra.json"
 UPSTREAM_FILE="${CONFIG_DIR}/upstream.json"
 UPSTREAM_XRAY_CONFIG="${CONFIG_DIR}/upstream-xray.json"
@@ -36,6 +37,7 @@ BRIDGE_PORT_MIN=20000
 BRIDGE_PORT_MAX=20999
 
 DEFAULT_MONITOR_INTERVAL=600
+DEFAULT_PSIPHON_MODE="sticky"
 TUI_MODE=0
 JSON_OUTPUT=0
 
@@ -503,6 +505,12 @@ EOF
         echo "$DEFAULT_MONITOR_INTERVAL" > "$MONITOR_INTERVAL_FILE"
     fi
 
+    if [ ! -f "$PSIPHON_MODE_FILE" ]; then
+        echo "$DEFAULT_PSIPHON_MODE" > "$PSIPHON_MODE_FILE"
+        chmod 0640 "$PSIPHON_MODE_FILE"
+        chown root:"$SERVICE_USER" "$PSIPHON_MODE_FILE" 2>/dev/null || true
+    fi
+
     if [ ! -f "$AUTORESTART_CONF" ]; then
         cat > "$AUTORESTART_CONF" << 'EOF'
 AUTORESTART_HOURS=0
@@ -672,6 +680,37 @@ get_monitor_interval() {
     fi
 }
 
+get_psiphon_mode() {
+    local mode=""
+    if [ -f "$PSIPHON_MODE_FILE" ]; then
+        mode=$(tr -d ' \t\r\n' < "$PSIPHON_MODE_FILE" 2>/dev/null || true)
+    fi
+    case "$mode" in
+        sticky|stability) echo "$mode" ;;
+        *) echo "$DEFAULT_PSIPHON_MODE" ;;
+    esac
+}
+
+set_psiphon_mode() {
+    local mode=${1:-}
+    case "$mode" in
+        sticky|stability) ;;
+        *)
+            set_error "Invalid Psiphon priority mode '${mode}'. Use 'sticky' or 'stability'."
+            return 1
+            ;;
+    esac
+    echo "$mode" > "$PSIPHON_MODE_FILE"
+    chmod 0640 "$PSIPHON_MODE_FILE"
+    chown root:"$SERVICE_USER" "$PSIPHON_MODE_FILE" 2>/dev/null || true
+    # Update config.json for future starts without dropping active tunnels and their current IPs
+    reapply_all_psiphon_configs 0
+    systemctl restart orbitalx-monitor 2>/dev/null || true
+    log_info "Psiphon priority mode set to ${mode}"
+    print_info "Psiphon priority mode set to '${mode}' (monitor updated immediately; active tunnels keep their current IP until next restart)."
+    return 0
+}
+
 generate_instance_id() {
     local type=$1
     local country=$2
@@ -742,6 +781,21 @@ get_socks_exit_ip() {
     else
         echo ""
     fi
+}
+
+check_socks_connectivity() {
+    local port=$1
+    local timeout=${2:-12}
+    local code url
+    for url in "https://cp.cloudflare.com/generate_204" "https://www.gstatic.com/generate_204" "https://example.com"; do
+        code=$(curl -sS --socks5-hostname "127.0.0.1:${port}" \
+            --connect-timeout 6 --max-time "$timeout" \
+            -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || echo "000")
+        if [ "$code" != "000" ] && [ -n "$code" ]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 get_ip_country() {
@@ -1114,8 +1168,9 @@ render_psiphon_config() {
     local egress_region="$country"
     [ "$country" = "ANY" ] && egress_region=""
 
-    local upstream_url
+    local upstream_url psiphon_mode
     upstream_url=$(get_effective_upstream_url)
+    psiphon_mode=$(get_psiphon_mode)
 
     local tmp_cfg="${config_file}.tmp.$$"
     jq \
@@ -1124,10 +1179,13 @@ render_psiphon_config() {
         --argjson http "$http_port" \
         --arg datadir "$instance_dir" \
         --arg upstream "$upstream_url" \
+        --arg mode "$psiphon_mode" \
         '
         .UseIndistinguishableTLS = (.UseIndistinguishableTLS // true)
         | .EmitDiagnosticNotices = true
         | .EstablishTunnelTimeoutSeconds = (.EstablishTunnelTimeoutSeconds // 0)
+        | .TunnelPoolSize = (.TunnelPoolSize // 1)
+        | (if $mode == "sticky" then .EstablishTunnelServerAffinityGracePeriodMilliseconds = (.EstablishTunnelServerAffinityGracePeriodMilliseconds // 10000) else . end)
         | .DisableLocalHTTPProxy = (.DisableLocalHTTPProxy // false)
         | (if $upstream != "" then .UpstreamProxyUrl = $upstream else . end)
         | .EgressRegion = $region
@@ -1332,13 +1390,14 @@ psiphon_show_log() {
 }
 
 reapply_all_psiphon_configs() {
+    local restart_active=${1:-1}
     [ -s "$INSTANCES_FILE" ] || return 0
     while IFS= read -r line; do
         [ -z "$line" ] && continue
         parse_instance_line "$line"
         if [ "$INST_TYPE" = "PSIPHON" ]; then
             render_psiphon_config "$INST_ID" "$INST_COUNTRY" "$INST_PORT" "$INST_PORT2"
-            if systemctl is-active --quiet "orbitalx-psiphon-${INST_ID}" 2>/dev/null; then
+            if [ "$restart_active" -eq 1 ] && systemctl is-active --quiet "orbitalx-psiphon-${INST_ID}" 2>/dev/null; then
                 systemctl restart "orbitalx-psiphon-${INST_ID}"
             fi
         fi
@@ -2673,46 +2732,64 @@ stop_all_tui() {
 }
 
 set_interval_tui() {
-    local current
-    current=$(get_monitor_interval)
-    # shellcheck source=/dev/null
-    source "$AUTORESTART_CONF" 2>/dev/null || true
+    while true; do
+        local current pmode
+        current=$(get_monitor_interval)
+        pmode=$(get_psiphon_mode)
+        # shellcheck source=/dev/null
+        source "$AUTORESTART_CONF" 2>/dev/null || true
 
-    local choice
-    choice=$(dialog --clear --title "Monitor & Auto-Restart" \
-        --menu "Current monitor interval: ${current}s | Auto-restart: ${AUTORESTART_HOURS:-0}h" 14 65 4 \
-        1 "Set Monitor Interval (seconds)" \
-        2 "Set Scheduled Auto-Restart Hours (0 = off)" \
-        3 "Back" \
-        2>&1 >/dev/tty) || return
+        local choice
+        choice=$(dialog --clear --title "Monitor & Auto-Restart" \
+            --menu "Interval: ${current}s | Auto-restart: ${AUTORESTART_HOURS:-0}h | Psiphon mode: ${pmode}" 16 70 5 \
+            1 "Set Monitor Interval (seconds)" \
+            2 "Set Scheduled Auto-Restart Hours (0 = off)" \
+            3 "Set Psiphon Priority Mode (${pmode})" \
+            4 "Back" \
+            2>&1 >/dev/tty) || return
 
-    case $choice in
-        1)
-            local new
-            new=$(dialog --title "Monitor Interval" \
-                --inputbox "Enter monitor interval in seconds (min 30):" 10 50 "$current" \
-                2>&1 >/dev/tty) || return
-            if [[ "$new" =~ ^[0-9]+$ ]] && [ "$new" -ge 30 ]; then
-                echo "$new" > "$MONITOR_INTERVAL_FILE"
-                systemctl restart orbitalx-monitor 2>/dev/null || true
-                dialog --msgbox "Monitor interval set to ${new}s." 6 40
-            else
-                dialog --msgbox "Invalid input. Enter a number >= 30." 6 45
-            fi
-            ;;
-        2)
-            local hrs
-            hrs=$(dialog --title "Scheduled Auto-Restart" \
-                --inputbox "Restart active tunnels every N hours (0 to disable):" 10 55 "${AUTORESTART_HOURS:-0}" \
-                2>&1 >/dev/tty) || return
-            if [[ "$hrs" =~ ^[0-9]+$ ]]; then
-                sed -i "s/^AUTORESTART_HOURS=.*/AUTORESTART_HOURS=${hrs}/" "$AUTORESTART_CONF"
-                dialog --msgbox "Scheduled auto-restart set to ${hrs} hours." 6 45
-            else
-                dialog --msgbox "Invalid number." 6 30
-            fi
-            ;;
-    esac
+        case $choice in
+            1)
+                local new
+                new=$(dialog --title "Monitor Interval" \
+                    --inputbox "Enter monitor interval in seconds (min 30):" 10 50 "$current" \
+                    2>&1 >/dev/tty) || continue
+                if [[ "$new" =~ ^[0-9]+$ ]] && [ "$new" -ge 30 ]; then
+                    echo "$new" > "$MONITOR_INTERVAL_FILE"
+                    systemctl restart orbitalx-monitor 2>/dev/null || true
+                    dialog --msgbox "Monitor interval set to ${new}s." 6 40
+                else
+                    dialog --msgbox "Invalid input. Enter a number >= 30." 6 45
+                fi
+                ;;
+            2)
+                local hrs
+                hrs=$(dialog --title "Scheduled Auto-Restart" \
+                    --inputbox "Restart active tunnels every N hours (0 to disable):" 10 55 "${AUTORESTART_HOURS:-0}" \
+                    2>&1 >/dev/tty) || continue
+                if [[ "$hrs" =~ ^[0-9]+$ ]]; then
+                    sed -i "s/^AUTORESTART_HOURS=.*/AUTORESTART_HOURS=${hrs}/" "$AUTORESTART_CONF"
+                    dialog --msgbox "Scheduled auto-restart set to ${hrs} hours." 6 45
+                else
+                    dialog --msgbox "Invalid number." 6 30
+                fi
+                ;;
+            3)
+                local new_mode
+                new_mode=$(dialog --clear --title "Psiphon Priority Mode" \
+                    --menu "Current mode: ${pmode}\nChoose whether Psiphon prioritizes keeping the same IP/location or fast recovery:" 15 76 3 \
+                    "sticky" "Fixed IP / Location (3-fail threshold, 10s server affinity)" \
+                    "stability" "Uptime / Fast Recovery (1-fail threshold, fast server switch)" \
+                    2>&1 >/dev/tty) || continue
+                if set_psiphon_mode "$new_mode" >/dev/null 2>&1; then
+                    dialog --msgbox "Psiphon priority mode set to '${new_mode}'.\nMonitor updated immediately; active tunnels keep their current IP until next restart." 8 60
+                else
+                    show_error_tui
+                fi
+                ;;
+            4) return ;;
+        esac
+    done
 }
 
 upstream_menu_tui() {
@@ -3168,6 +3245,7 @@ restart_with_conditions() {
 
 monitor_daemon() {
     log_info "Monitor daemon started."
+    declare -A psiphon_fail_counts=()
     # One-time migration if upgraded from a legacy version whose updater only restarted monitor
     if [ ! -f /etc/systemd/system/orbitalx-firewall.service ] || [ ! -x "$PSIPHON_BIN" ] || grep -ql '^User=root$' /etc/systemd/system/orbitalx-psiphon-*.service /etc/systemd/system/orbitalx-tor-*.service 2>/dev/null; then
         log_info "Detected unmigrated setup; running migration..."
@@ -3177,9 +3255,11 @@ monitor_daemon() {
         migrate_existing_setup || true
     fi
     while true; do
-        local interval
+        local interval psiphon_mode fail_threshold=3
         interval=$(get_monitor_interval)
         [[ "$interval" =~ ^[0-9]+$ ]] && [ "$interval" -ge 30 ] || interval="$DEFAULT_MONITOR_INTERVAL"
+        psiphon_mode=$(get_psiphon_mode)
+        [ "$psiphon_mode" = "stability" ] && fail_threshold=1
 
         # Scheduled auto-restart check
         local due_autorestart=0
@@ -3207,20 +3287,21 @@ monitor_daemon() {
                 if ! systemctl is-active --quiet "$unit" 2>/dev/null; then
                     log_warn "Service $unit was inactive; restarting..."
                     systemctl restart "$unit" || true
+                    psiphon_fail_counts["$INST_ID"]=0
                     continue
                 fi
 
                 if [ "$due_autorestart" -eq 1 ]; then
                     restart_with_conditions "$INST_ID" "$INST_TYPE" "$INST_PORT" \
                         "${MAX_LATENCY_MS:-0}" "${REQUIRE_NEW_IP:-0}" "${REQUIRE_GEMINI:-0}" "${MAX_RETRIES:-5}" || true
+                    psiphon_fail_counts["$INST_ID"]=0
                     sleep 3
                     continue
                 fi
 
-                local exit_ip
-                exit_ip=$(get_socks_exit_ip "$INST_PORT")
                 if [ "$INST_TYPE" = "TOR" ]; then
-                    local need_rotate=0 ip_country=""
+                    local exit_ip need_rotate=0 ip_country=""
+                    exit_ip=$(get_socks_exit_ip "$INST_PORT")
                     if [ -z "$exit_ip" ]; then
                         need_rotate=1
                     else
@@ -3252,10 +3333,18 @@ monitor_daemon() {
                         [ "$rotated" -eq 0 ] && systemctl restart "$unit" || true
                     fi
                 else
-                    if [ -z "$exit_ip" ]; then
-                        log_warn "Psiphon $INST_ID tunnel unreachable; restarting..."
-                        systemctl restart "$unit" || true
-                        wait_for_psiphon_ready "$INST_ID" "$INST_PORT" 35 || true
+                    if check_socks_connectivity "$INST_PORT" 12; then
+                        psiphon_fail_counts["$INST_ID"]=0
+                    else
+                        local fails=$(( ${psiphon_fail_counts["$INST_ID"]:-0} + 1 ))
+                        psiphon_fail_counts["$INST_ID"]=$fails
+                        log_warn "Psiphon $INST_ID connectivity check failed (${fails}/${fail_threshold}, mode=${psiphon_mode})."
+                        if [ "$fails" -ge "$fail_threshold" ]; then
+                            psiphon_fail_counts["$INST_ID"]=0
+                            log_warn "Psiphon $INST_ID unreachable (${fails} consecutive checks); restarting..."
+                            systemctl restart "$unit" || true
+                            wait_for_psiphon_ready "$INST_ID" "$INST_PORT" 35 || true
+                        fi
                     fi
                 fi
             done < "$INSTANCES_FILE"
@@ -3416,6 +3505,15 @@ cli_mode() {
                 exit 1
             fi
             ;;
+        set-psiphon-mode)
+            if [ -z "${2:-}" ] || [ "${2:-}" = "show" ] || [ "${2:-}" = "status" ]; then
+                echo "Current Psiphon priority mode: $(get_psiphon_mode)"
+                echo "Usage: orbitalx set-psiphon-mode <sticky|stability>"
+            else
+                check_root; create_dirs
+                set_psiphon_mode "$2" || { print_error "$LAST_ERROR"; exit 1; }
+            fi
+            ;;
         set-psiphon-config)
             check_root; create_dirs
             set_psiphon_extra_config "${2:-}" || { print_error "$LAST_ERROR"; exit 1; }
@@ -3498,6 +3596,7 @@ CLI Commands:
   start|stop|restart|remove <ID>        Manage an instance
   set-interval <SECONDS>                Set monitor probe interval (default: 600)
   set-autorestart <HOURS>               Scheduled tunnel auto-restart (0 = off)
+  set-psiphon-mode <sticky|stability>   Psiphon priority: sticky (fixed IP) or stability
   set-psiphon-config <file|-|clear>     Use custom Psiphon deployment JSON
   show-psiphon-config                   Print active base Psiphon config
   set-upstream <none|proxy|v2ray> [val] Route Psiphon through proxy or V2Ray link
